@@ -1,0 +1,280 @@
+/*
+ * VerseObs - Bible data identity (no dependencies).
+ *
+ * 10/12/2026: from its 17th book on, data/bibles/cra.json carried the text of
+ * the wrong book (« Psaumes 5:10 » read Esther 5:10, 1 Pierre to Apocalypse
+ * were missing). tools/convert_scrollmapper.js took a book's identity from its
+ * position, and the Crampon source interleaves deuterocanonical books.
+ *
+ * Two groups:
+ *  1. every local Bible: 66 books in order, the chapter count of the right
+ *     book, and proper names in anchor verses that every edition shares;
+ *  2. the converter: identity from the source's book name, extra books set
+ *     aside and listed, a non-zero exit on an unknown, missing or doubled book.
+ *
+ * Run with: npm test   (or: node tests/bibles.js)
+ */
+"use strict";
+
+var fs = require("fs");
+var os = require("os");
+var path = require("path");
+var childProcess = require("child_process");
+
+var ROOT = path.join(__dirname, "..");
+var BIBLES = path.join(ROOT, "data", "bibles");
+var CONVERTER = path.join(ROOT, "tools", "convert_scrollmapper.js");
+
+var passed = 0,
+  failed = 0;
+function ok(name, cond) {
+  if (cond) {
+    passed++;
+    console.log("  ✓ " + name);
+  } else {
+    failed++;
+    console.log("  ✗ " + name);
+  }
+}
+function eq(name, actual, expected) {
+  ok(name + " (got " + JSON.stringify(actual) + ")", actual === expected);
+}
+function group(name) {
+  console.log("\n" + name);
+}
+
+// Chapters per book in the 66-book model (ids 1 to 66). An edition may add
+// the Greek chapters of Esther (16) and Daniel (14), or number Joel (4) and
+// Malachi (3) the Hebrew way: those are the only accepted differences.
+var CHAPTERS = [
+  50, 40, 27, 36, 34, 24, 21, 4, 31, 24, 22, 25, 29, 36, 10, 13, 10, 42, 150, 31,
+  12, 8, 66, 52, 5, 48, 12, 14, 3, 9, 1, 4, 7, 3, 3, 3, 2, 14, 4, 28,
+  16, 24, 21, 28, 16, 16, 13, 6, 6, 4, 4, 5, 3, 6, 4, 3, 1, 13, 5, 5,
+  3, 5, 1, 1, 1, 22,
+];
+var EDITION_CHAPTERS = { 17: [10, 16], 27: [12, 14], 29: [3, 4], 39: [3, 4] };
+
+// A proper name that every edition, French or English, prints in that verse.
+// Chosen where the numbering does not vary between editions (no Psalm titles).
+var ANCHORS = [
+  [1, 5, 32, /No[ée]|Noah/],
+  [8, 1, 4, /Ruth/],
+  [16, 1, 1, /N[ée]h[ée]mi/],
+  [17, 2, 7, /Esther/],
+  [18, 1, 1, /Job/],
+  [20, 1, 1, /Salomon|Solomon/],
+  [21, 1, 1, /David/],
+  [23, 1, 1, /[EÉI]sa[ïi]e|Isaiah/],
+  [24, 1, 1, /J[ée]r[ée]mi/],
+  [27, 1, 6, /Daniel/],
+  [28, 1, 1, /Os[ée]e|Hosea/],
+  [32, 1, 1, /Jonas|Jonah/],
+  [40, 1, 1, /Abraham/],
+  [44, 1, 1, /Th[ée]ophile|Theophilus/],
+  [45, 1, 1, /Paul/i],
+  [57, 1, 1, /Phil[ée]mon/],
+  [59, 1, 1, /Jac?ques|James/i],
+  [60, 1, 1, /Pierre|Peter/i],
+  [61, 1, 1, /Pierre|Peter/i],
+  [64, 1, 1, /[GC]a[ïi][ou]s/i],
+  [65, 1, 1, /Jude|Judas/],
+  [66, 1, 9, /Jean|John/],
+];
+
+// Versions whose source holds the New Testament only (constat of 10/12/2026,
+// left unchanged): their Old Testament books are present but empty.
+var NEW_TESTAMENT_ONLY = { olt: true, gen: true };
+
+function verseText(book, chapter, verse) {
+  var ch = (book.chapters || []).filter(function (c) {
+    return Number(c.chapter) === chapter;
+  })[0];
+  var v = ch && (ch.verses || []).filter(function (x) {
+    return Number(x.verse) === verse;
+  })[0];
+  return v ? String(v.text || "").trim() : null;
+}
+function hasText(book) {
+  return (book.chapters || []).some(function (c) {
+    return (c.verses || []).some(function (v) {
+      return String(v.text || "").trim() !== "";
+    });
+  });
+}
+
+// ===================================================================
+group("every local Bible holds the right book under each id");
+var index = JSON.parse(fs.readFileSync(path.join(BIBLES, "index.json"), "utf8"));
+index.versions
+  .filter(function (v) {
+    return v.local;
+  })
+  .forEach(function (version) {
+    var books = JSON.parse(fs.readFileSync(path.join(BIBLES, version.file), "utf8")).books;
+    var id = version.id;
+    eq(id + ": books are 1 to 66, in order", books.map(function (b) {
+      return Number(b.id);
+    }).join(","), CHAPTERS.map(function (_, i) {
+      return i + 1;
+    }).join(","));
+    var wrongChapters = [];
+    books.forEach(function (b) {
+      var n = (b.chapters || []).length,
+        allowed = EDITION_CHAPTERS[b.id] || [CHAPTERS[b.id - 1]];
+      if (allowed.indexOf(n) < 0) wrongChapters.push(b.id + " " + b.name + ": " + n);
+    });
+    eq(id + ": each book has its own chapter count", wrongChapters.join("; "), "");
+    var emptyBooks = books.filter(function (b) {
+      return !hasText(b) && !(NEW_TESTAMENT_ONLY[id] && b.id <= 39);
+    });
+    eq(id + ": every book has text", emptyBooks.map(function (b) {
+      return b.id + " " + b.name;
+    }).join("; "), "");
+    var wrongAnchors = [];
+    ANCHORS.forEach(function (a) {
+      var book = books.filter(function (b) {
+        return Number(b.id) === a[0];
+      })[0];
+      var text = book ? verseText(book, a[1], a[2]) : null;
+      if (text === "" && NEW_TESTAMENT_ONLY[id]) return; // empty in the source itself
+      if (text === null || !a[3].test(text))
+        wrongAnchors.push((book ? book.name : a[0]) + " " + a[1] + ":" + a[2] + " = " + JSON.stringify(text && text.slice(0, 60)));
+    });
+    eq(id + ": anchor verses name the right people", wrongAnchors.join("; "), "");
+  });
+
+// ===================================================================
+group("convert_scrollmapper: a book's identity comes from its source name");
+
+// The 66 names as the scrollmapper sources print them, plus the Crampon's
+// deuterocanonical books at their place in that source.
+var SOURCE_66 = [
+  "Genesis", "Exodus", "Leviticus", "Numbers", "Deuteronomy", "Joshua", "Judges", "Ruth",
+  "I Samuel", "II Samuel", "I Kings", "II Kings", "I Chronicles", "II Chronicles", "Ezra",
+  "Nehemiah", "Esther", "Job", "Psalms", "Proverbs", "Ecclesiastes", "Song of Solomon",
+  "Isaiah", "Jeremiah", "Lamentations", "Ezekiel", "Daniel", "Hosea", "Joel", "Amos",
+  "Obadiah", "Jonah", "Micah", "Nahum", "Habakkuk", "Zephaniah", "Haggai", "Zechariah",
+  "Malachi", "Matthew", "Mark", "Luke", "John", "Acts", "Romans", "I Corinthians",
+  "II Corinthians", "Galatians", "Ephesians", "Philippians", "Colossians", "I Thessalonians",
+  "II Thessalonians", "I Timothy", "II Timothy", "Titus", "Philemon", "Hebrews", "James",
+  "I Peter", "II Peter", "I John", "II John", "III John", "Jude", "Revelation of John",
+];
+function crampon(names) {
+  return {
+    translation: "test",
+    books: names.map(function (name) {
+      return { name: name, chapters: [{ chapter: 1, verses: [{ verse: 1, text: " " + name + " 1:1 " }] }] };
+    }),
+  };
+}
+var CRAMPON_ORDER = SOURCE_66.slice(0, 16)
+  .concat(["Tobit", "Judith", "Esther", "I Maccabees", "II Maccabees", "Job", "Psalms", "Proverbs", "Ecclesiastes", "Song of Solomon", "Wisdom", "Sirach", "Isaiah", "Jeremiah", "Lamentations", "Baruch"])
+  .concat(SOURCE_66.slice(25));
+var CRA = { rawFile: "FreCrampon.json", id: "cra", name: "Crampon 1923", abbr: "CRA", lang: "fr" };
+
+var converter = null;
+try {
+  converter = require(CONVERTER);
+} catch (e) {
+  console.log("  (require failed: " + e.message + ")");
+}
+eq("the converter exports convertScrollmapper", converter && typeof converter.convertScrollmapper, "function");
+eq("…and main, run only from the command line (require converts nothing)", typeof (converter && converter.main), "function");
+
+if (converter && typeof converter.convertScrollmapper === "function") {
+  var result = null;
+  try {
+    result = converter.convertScrollmapper(crampon(CRAMPON_ORDER), CRA);
+  } catch (e) {
+    console.log("  (conversion threw: " + e.message + ")");
+  }
+  var out = (result && result.bible && result.bible.books) || [];
+  var byId = {};
+  out.forEach(function (b) {
+    byId[b.id] = b;
+  });
+  eq("73 source books → 66 books, ids 1 to 66", out.map(function (b) {
+    return b.id;
+  }).join(","), SOURCE_66.map(function (_, i) {
+    return i + 1;
+  }).join(","));
+  [
+    [17, "Esther", "Esther 1:1"],
+    [18, "Job", "Job 1:1"],
+    [19, "Psaumes", "Psalms 1:1"],
+    [27, "Daniel", "Daniel 1:1"],
+    [60, "1 Pierre", "I Peter 1:1"],
+    [61, "2 Pierre", "II Peter 1:1"],
+    [62, "1 Jean", "I John 1:1"],
+    [64, "3 Jean", "III John 1:1"],
+    [65, "Jude", "Jude 1:1"],
+    [66, "Apocalypse", "Revelation of John 1:1"],
+  ].forEach(function (c) {
+    var b = byId[c[0]];
+    eq(c[1] + " (" + c[0] + ") holds the source's « " + c[2].replace(/ 1:1$/, "") + " »", b && b.name + " | " + verseText(b, 1, 1), c[1] + " | " + c[2]);
+  });
+  eq("the books outside the 66 are set aside and listed, in source order", JSON.stringify(result && result.excluded), JSON.stringify(["Tobit", "Judith", "I Maccabees", "II Maccabees", "Wisdom", "Sirach", "Baruch"]));
+  eq("the output keeps the VerseObs shape { meta, books }", JSON.stringify(Object.keys((result && result.bible) || {})), JSON.stringify(["meta", "books"]));
+
+  var en = converter.convertScrollmapper(crampon(SOURCE_66), { rawFile: "KJV.json", id: "kjv", name: "King James Version", abbr: "KJV", lang: "en" });
+  eq("an English source takes the English model names", en.bible.books[65].name, "Revelation");
+  eq("…and sets nothing aside", JSON.stringify(en.excluded), "[]");
+
+  function throws(label, names, pattern) {
+    var message = null;
+    try {
+      converter.convertScrollmapper(crampon(names), CRA);
+    } catch (e) {
+      message = e.message;
+    }
+    ok(label + " (got " + JSON.stringify(message) + ")", message !== null && pattern.test(message));
+  }
+  throws("an unknown book name stops the conversion and names it", SOURCE_66.concat(["Book of Enoch"]), /Book of Enoch/);
+  throws("a missing book stops the conversion and names it", SOURCE_66.filter(function (n) {
+    return n !== "Jude";
+  }), /Jude/);
+  throws("a doubled book stops the conversion and names it", SOURCE_66.slice(0, 18).concat(["Job"], SOURCE_66.slice(18)), /Job/);
+}
+
+// ===================================================================
+group("convert_scrollmapper on the command line");
+(function () {
+  var tmp = fs.mkdtempSync(path.join(os.tmpdir(), "verseobs-convert-"));
+  var raw = path.join(tmp, "raw"),
+    outDir = path.join(tmp, "out");
+  fs.mkdirSync(raw);
+  fs.mkdirSync(outDir);
+  function run() {
+    return childProcess.spawnSync(process.execPath, [CONVERTER, "--raw", raw, "--out", outDir], { encoding: "utf8" });
+  }
+  try {
+    fs.writeFileSync(path.join(raw, "FreCrampon.json"), JSON.stringify(crampon(CRAMPON_ORDER)));
+    var good = run();
+    eq("a valid source: exit code 0", good.status, 0);
+    ok("…lists the books set aside", /Tobit/.test(good.stdout) && /Baruch/.test(good.stdout));
+    var written = fs.existsSync(path.join(outDir, "cra.json")) ? JSON.parse(fs.readFileSync(path.join(outDir, "cra.json"), "utf8")) : null;
+    eq("…writes cra.json with 66 books", written && written.books.length, 66);
+    eq("…into --out only (data/bibles untouched)", written && written.books[65].chapters[0].verses[0].text, "Revelation of John 1:1");
+
+    fs.rmSync(path.join(outDir, "cra.json"), { force: true });
+    fs.writeFileSync(path.join(raw, "FreCrampon.json"), JSON.stringify(crampon(SOURCE_66.concat(["Book of Enoch"]))));
+    var bad = run();
+    ok("an unknown book: non-zero exit code (got " + bad.status + ")", typeof bad.status === "number" && bad.status !== 0);
+    ok("…says which book", /Book of Enoch/.test(bad.stderr + bad.stdout));
+    eq("…and writes no file", fs.existsSync(path.join(outDir, "cra.json")), false);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+})();
+
+// ===================================================================
+console.log(
+  "\n" +
+    (failed === 0 ? "✓ ALL PASSED" : "✗ FAILURES") +
+    " — " +
+    passed +
+    " passed, " +
+    failed +
+    " failed.",
+);
+process.exit(failed === 0 ? 0 : 1);
