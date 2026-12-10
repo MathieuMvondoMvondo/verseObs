@@ -54,6 +54,18 @@ var CHAPTERS = [
 ];
 var EDITION_CHAPTERS = { 17: [10, 16], 27: [12, 14], 29: [3, 4], 39: [3, 4] };
 
+// The Crampon as checked book by book against its source (scrollmapper
+// ba07bc991644, every chapter, verse number and text, 11/12/2026): its own
+// chapter counts exactly, and the verse count of each book, so that a swap or
+// a cut between two books shows even where no anchor verse looks.
+var CRA_EDITION_CHAPTERS = { 17: 16, 27: 14, 29: 4, 39: 3 };
+var CRA_VERSES = [
+  1533, 1213, 859, 1290, 959, 658, 619, 85, 811, 695, 817, 719, 943, 822, 280, 406, 275, 1079, 2529, 915,
+  222, 118, 1293, 1364, 154, 1273, 531, 197, 73, 146, 21, 48, 105, 47, 56, 53, 38, 213, 55, 1071,
+  678, 1151, 879, 1008, 433, 437, 256, 149, 155, 104, 95, 89, 47, 113, 83, 46, 25, 303, 108, 105,
+  61, 105, 13, 15, 25, 405,
+];
+
 // A proper name that every edition, French or English, prints in that verse.
 // Chosen where the numbering does not vary between editions (no Psalm titles).
 var ANCHORS = [
@@ -69,6 +81,7 @@ var ANCHORS = [
   [27, 1, 6, /Daniel/],
   [28, 1, 1, /Os[ée]e|Hosea/],
   [32, 1, 1, /Jonas|Jonah/],
+  [34, 1, 1, /Naho?um/],
   [40, 1, 1, /Abraham/],
   [44, 1, 1, /Th[ée]ophile|Theophilus/],
   [45, 1, 1, /Paul/i],
@@ -120,10 +133,20 @@ index.versions
     var wrongChapters = [];
     books.forEach(function (b) {
       var n = (b.chapters || []).length,
-        allowed = EDITION_CHAPTERS[b.id] || [CHAPTERS[b.id - 1]];
+        allowed = id === "cra" ? [CRA_EDITION_CHAPTERS[b.id] || CHAPTERS[b.id - 1]] : EDITION_CHAPTERS[b.id] || [CHAPTERS[b.id - 1]];
       if (allowed.indexOf(n) < 0) wrongChapters.push(b.id + " " + b.name + ": " + n);
     });
     eq(id + ": each book has its own chapter count", wrongChapters.join("; "), "");
+    if (id === "cra") {
+      var wrongVerses = [];
+      books.forEach(function (b) {
+        var n = (b.chapters || []).reduce(function (s, c) {
+          return s + (c.verses || []).length;
+        }, 0);
+        if (n !== CRA_VERSES[b.id - 1]) wrongVerses.push(b.id + " " + b.name + ": " + n + " (expected " + CRA_VERSES[b.id - 1] + ")");
+      });
+      eq("cra: each book has the verse count checked against its source", wrongVerses.join("; "), "");
+    }
     var emptyBooks = books.filter(function (b) {
       return !hasText(b) && !(NEW_TESTAMENT_ONLY[id] && b.id <= 39);
     });
@@ -179,6 +202,16 @@ var CRAMPON_ORDER = SOURCE_66.slice(0, 16)
   .concat(SOURCE_66.slice(25));
 var CRA = { rawFile: "FreCrampon.json", id: "cra", name: "Crampon 1923", abbr: "CRA", lang: "fr" };
 
+// Every file of data/bibles, by SHA-256, before the converter is loaded: the
+// converter tests must leave the repository's Bibles untouched (an old
+// converter ran its conversion as soon as it was required).
+function snapshot(dir) {
+  return fs.readdirSync(dir).sort().map(function (f) {
+    return f + " " + require("crypto").createHash("sha256").update(fs.readFileSync(path.join(dir, f))).digest("hex");
+  }).join("\n");
+}
+var BIBLES_BEFORE = snapshot(BIBLES);
+
 var converter = null;
 try {
   converter = require(CONVERTER);
@@ -223,6 +256,21 @@ if (converter && typeof converter.convertScrollmapper === "function") {
   eq("the books outside the 66 are set aside and listed, in source order", JSON.stringify(result && result.excluded), JSON.stringify(["Tobit", "Judith", "I Maccabees", "II Maccabees", "Wisdom", "Sirach", "Baruch"]));
   eq("the output keeps the VerseObs shape { meta, books }", JSON.stringify(Object.keys((result && result.bible) || {})), JSON.stringify(["meta", "books"]));
 
+  // The same 73 books in reverse order: only an identity taken from the name
+  // passes (setting the 7 extra books aside, then numbering by position, fails).
+  var reversed = null;
+  try {
+    reversed = converter.convertScrollmapper(crampon(CRAMPON_ORDER.slice().reverse()), CRA);
+  } catch (e) {
+    console.log("  (conversion threw: " + e.message + ")");
+  }
+  var misplaced = ((reversed && reversed.bible && reversed.bible.books) || []).filter(function (b) {
+    return verseText(b, 1, 1) !== SOURCE_66[b.id - 1] + " 1:1";
+  });
+  eq("73 books in another order: each of the 66 ids holds its own book", reversed ? misplaced.map(function (b) {
+    return b.id;
+  }).join(",") : "conversion failed", "");
+
   var en = converter.convertScrollmapper(crampon(SOURCE_66), { rawFile: "KJV.json", id: "kjv", name: "King James Version", abbr: "KJV", lang: "en" });
   eq("an English source takes the English model names", en.bible.books[65].name, "Revelation");
   eq("…and sets nothing aside", JSON.stringify(en.excluded), "[]");
@@ -245,6 +293,7 @@ if (converter && typeof converter.convertScrollmapper === "function") {
   throws("a name in another case (« psalms ») is unknown, not guessed", SOURCE_66.map(function (n) {
     return n === "Psalms" ? "psalms" : n;
   }), /psalms/);
+  throws("a set-aside book twice stops the conversion and names it", CRAMPON_ORDER.concat(["Tobit"]), /Tobit/);
 }
 
 // ===================================================================
@@ -270,12 +319,12 @@ group("convert_scrollmapper on the command line");
     ok("…lists the books set aside", /Tobit/.test(good.stdout) && /Baruch/.test(good.stdout));
     var written = fs.existsSync(path.join(outDir, "cra.json")) ? JSON.parse(fs.readFileSync(path.join(outDir, "cra.json"), "utf8")) : null;
     eq("…writes cra.json with 66 books", written && written.books.length, 66);
-    eq("…into --out only (data/bibles untouched)", written && written.books[65].chapters[0].verses[0].text, "Revelation of John 1:1");
+    eq("…into --out, with the source's text", written && written.books[65].chapters[0].verses[0].text, "Revelation of John 1:1");
 
     fs.rmSync(path.join(outDir, "cra.json"), { force: true });
     fs.writeFileSync(path.join(raw, "FreCrampon.json"), JSON.stringify(crampon(SOURCE_66.concat(["Book of Enoch"]))));
     var bad = run();
-    ok("an unknown book: non-zero exit code (got " + bad.status + ")", typeof bad.status === "number" && bad.status !== 0);
+    eq("an unknown book: exit code 1", bad.status, 1);
     ok("…says which book", /Book of Enoch/.test(bad.stderr + bad.stdout));
     eq("…and writes no file", fs.existsSync(path.join(outDir, "cra.json")), false);
 
@@ -288,7 +337,7 @@ group("convert_scrollmapper on the command line");
     fs.writeFileSync(path.join(raw, "KJV.json"), JSON.stringify(crampon(SOURCE_66)));
     fs.writeFileSync(path.join(outDir, "cra.json"), "previous");
     var middle = run();
-    ok("a version failing mid-run: non-zero exit code (got " + middle.status + ")", typeof middle.status === "number" && middle.status !== 0);
+    eq("a version failing mid-run: exit code 1", middle.status, 1);
     eq("…its previous file is kept", fs.readFileSync(path.join(outDir, "cra.json"), "utf8"), "previous");
     eq("…the versions before and after it are written", ["mar.json", "kjv.json"].filter(function (f) {
       return fs.existsSync(path.join(outDir, f)) && JSON.parse(fs.readFileSync(path.join(outDir, f), "utf8")).books.length === 66;
@@ -310,13 +359,14 @@ group("convert_scrollmapper on the command line");
       '  return w.apply(fs, arguments);\n' +
       '};\n');
     var cutRun = run(["-r", cut]);
-    ok("a write cut short: non-zero exit code (got " + cutRun.status + ")", typeof cutRun.status === "number" && cutRun.status !== 0);
+    eq("a write cut short: exit code 1", cutRun.status, 1);
     eq("…the previous file is kept whole", fs.readFileSync(path.join(outDir, "cra.json"), "utf8"), "previous");
     eq("…and no temporary file is left", fs.readdirSync(outDir).join(","), "cra.json");
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 })();
+eq("the converter tests left data/bibles untouched (every file, SHA-256)", snapshot(BIBLES) === BIBLES_BEFORE, true);
 
 // ===================================================================
 console.log(

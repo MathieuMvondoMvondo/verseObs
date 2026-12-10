@@ -84,7 +84,8 @@ function identifyBooks(rawBooks) {
       if (byId[id]) problems.push(`book « ${name} » appears twice (positions ${byId[id].position} and ${i + 1})`);
       else byId[id] = { position: i + 1, rawBook };
     } else if (SET_ASIDE.includes(name)) {
-      excluded.push(name);
+      if (excluded.includes(name)) problems.push(`book « ${name} » (set aside) appears twice (second at position ${i + 1})`);
+      else excluded.push(name);
     } else {
       problems.push(`unknown book name « ${name} » at position ${i + 1}`);
     }
@@ -176,23 +177,26 @@ function main(options) {
       const { bible, excluded } = convertScrollmapper(rawData, version);
 
       // Write next to the target, then rename: a write cut short (disk full,
-      // killed process) never leaves a half-written Bible in place.
+      // killed process) never leaves a half-written Bible in place. Every
+      // figure is computed before the rename, which is the point where the
+      // version is replaced.
       const outputPath = path.join(outDir, `${version.id}.json`);
       const tmpPath = `${outputPath}.tmp-${process.pid}`;
+      const json = JSON.stringify(bible);
+      const bookCount = bible.books.length;
+      const verseCount = bible.books.reduce(
+        (sum, b) => sum + b.chapters.reduce((s, c) => s + c.verses.length, 0),
+        0
+      );
+      const size = (Buffer.byteLength(json, 'utf8') / 1024 / 1024).toFixed(1);
       try {
-        fs.writeFileSync(tmpPath, JSON.stringify(bible), 'utf8');
+        fs.writeFileSync(tmpPath, json, 'utf8');
         fs.renameSync(tmpPath, outputPath);
       } catch (err) {
         fs.rmSync(tmpPath, { force: true });
         throw err;
       }
 
-      const bookCount = bible.books.length;
-      const verseCount = bible.books.reduce(
-        (sum, b) => sum + b.chapters.reduce((s, c) => s + c.verses.length, 0),
-        0
-      );
-      const size = (fs.statSync(outputPath).size / 1024 / 1024).toFixed(1);
       console.log(`         -> ${bookCount} books, ${verseCount} verses (${size} MB) -> ${path.relative(process.cwd(), outputPath)}`);
       console.log(`         -> set aside (outside the 66 books): ${excluded.length ? excluded.join(', ') : 'none'}`);
     } catch (err) {
