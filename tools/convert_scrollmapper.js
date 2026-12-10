@@ -175,8 +175,17 @@ function main(options) {
       const rawData = JSON.parse(rawContent);
       const { bible, excluded } = convertScrollmapper(rawData, version);
 
+      // Write next to the target, then rename: a write cut short (disk full,
+      // killed process) never leaves a half-written Bible in place.
       const outputPath = path.join(outDir, `${version.id}.json`);
-      fs.writeFileSync(outputPath, JSON.stringify(bible), 'utf8');
+      const tmpPath = `${outputPath}.tmp-${process.pid}`;
+      try {
+        fs.writeFileSync(tmpPath, JSON.stringify(bible), 'utf8');
+        fs.renameSync(tmpPath, outputPath);
+      } catch (err) {
+        fs.rmSync(tmpPath, { force: true });
+        throw err;
+      }
 
       const bookCount = bible.books.length;
       const verseCount = bible.books.reduce(

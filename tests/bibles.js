@@ -130,6 +130,13 @@ index.versions
     eq(id + ": every book has text", emptyBooks.map(function (b) {
       return b.id + " " + b.name;
     }).join("; "), "");
+    var emptyChapters = [];
+    books.forEach(function (b) {
+      (b.chapters || []).forEach(function (c) {
+        if (!(c.verses || []).length) emptyChapters.push(b.id + " " + b.name + " " + c.chapter);
+      });
+    });
+    eq(id + ": every chapter has verses", emptyChapters.join("; "), "");
     var wrongAnchors = [];
     ANCHORS.forEach(function (a) {
       var book = books.filter(function (b) {
@@ -234,6 +241,10 @@ if (converter && typeof converter.convertScrollmapper === "function") {
     return n !== "Jude";
   }), /Jude/);
   throws("a doubled book stops the conversion and names it", SOURCE_66.slice(0, 18).concat(["Job"], SOURCE_66.slice(18)), /Job/);
+  throws("a New Testament-only source (27 books) stops the conversion", SOURCE_66.slice(39), /Genesis/);
+  throws("a name in another case (« psalms ») is unknown, not guessed", SOURCE_66.map(function (n) {
+    return n === "Psalms" ? "psalms" : n;
+  }), /psalms/);
 }
 
 // ===================================================================
@@ -244,8 +255,13 @@ group("convert_scrollmapper on the command line");
     outDir = path.join(tmp, "out");
   fs.mkdirSync(raw);
   fs.mkdirSync(outDir);
-  function run() {
-    return childProcess.spawnSync(process.execPath, [CONVERTER, "--raw", raw, "--out", outDir], { encoding: "utf8" });
+  function run(nodeArgs) {
+    return childProcess.spawnSync(process.execPath, (nodeArgs || []).concat([CONVERTER, "--raw", raw, "--out", outDir]), { encoding: "utf8" });
+  }
+  function clean(dir) {
+    fs.readdirSync(dir).forEach(function (f) {
+      fs.rmSync(path.join(dir, f), { force: true });
+    });
   }
   try {
     fs.writeFileSync(path.join(raw, "FreCrampon.json"), JSON.stringify(crampon(CRAMPON_ORDER)));
@@ -262,6 +278,41 @@ group("convert_scrollmapper on the command line");
     ok("an unknown book: non-zero exit code (got " + bad.status + ")", typeof bad.status === "number" && bad.status !== 0);
     ok("…says which book", /Book of Enoch/.test(bad.stderr + bad.stdout));
     eq("…and writes no file", fs.existsSync(path.join(outDir, "cra.json")), false);
+
+    // Several versions, the middle one broken: the others are written, the
+    // broken one keeps its previous file, and the run exits non-zero.
+    clean(raw);
+    clean(outDir);
+    fs.writeFileSync(path.join(raw, "FreBDM1744.json"), JSON.stringify(crampon(SOURCE_66)));
+    fs.writeFileSync(path.join(raw, "FreCrampon.json"), "{ not json");
+    fs.writeFileSync(path.join(raw, "KJV.json"), JSON.stringify(crampon(SOURCE_66)));
+    fs.writeFileSync(path.join(outDir, "cra.json"), "previous");
+    var middle = run();
+    ok("a version failing mid-run: non-zero exit code (got " + middle.status + ")", typeof middle.status === "number" && middle.status !== 0);
+    eq("…its previous file is kept", fs.readFileSync(path.join(outDir, "cra.json"), "utf8"), "previous");
+    eq("…the versions before and after it are written", ["mar.json", "kjv.json"].filter(function (f) {
+      return fs.existsSync(path.join(outDir, f)) && JSON.parse(fs.readFileSync(path.join(outDir, f), "utf8")).books.length === 66;
+    }).join(","), "mar.json,kjv.json");
+
+    // A write cut short (disk full, simulated: half the data, then ENOSPC)
+    // must leave the previous file whole and no temporary file behind.
+    clean(raw);
+    clean(outDir);
+    fs.writeFileSync(path.join(raw, "FreCrampon.json"), JSON.stringify(crampon(CRAMPON_ORDER)));
+    fs.writeFileSync(path.join(outDir, "cra.json"), "previous");
+    var cut = path.join(tmp, "cut-write.js");
+    fs.writeFileSync(cut, 'var fs = require("fs"), w = fs.writeFileSync;\n' +
+      'fs.writeFileSync = function (p, d) {\n' +
+      '  if (String(p).indexOf("cra.json") >= 0) {\n' +
+      '    w.call(fs, p, String(d).slice(0, String(d).length >> 1));\n' +
+      '    var e = new Error("ENOSPC: no space left on device (simulated)"); e.code = "ENOSPC"; throw e;\n' +
+      '  }\n' +
+      '  return w.apply(fs, arguments);\n' +
+      '};\n');
+    var cutRun = run(["-r", cut]);
+    ok("a write cut short: non-zero exit code (got " + cutRun.status + ")", typeof cutRun.status === "number" && cutRun.status !== 0);
+    eq("…the previous file is kept whole", fs.readFileSync(path.join(outDir, "cra.json"), "utf8"), "previous");
+    eq("…and no temporary file is left", fs.readdirSync(outDir).join(","), "cra.json");
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
