@@ -11,6 +11,8 @@
  *     book, and proper names in anchor verses that every edition shares;
  *  2. the converter: identity from the source's book name, extra books set
  *     aside and listed, a non-zero exit on an unknown, missing or doubled book.
+ *     It is loaded and run from a copy in a temporary tree, with a witness
+ *     file at its default output: these tests cannot rewrite data/bibles.
  *
  * Run with: npm test   (or: node tests/bibles.js)
  */
@@ -58,6 +60,10 @@ var EDITION_CHAPTERS = { 17: [10, 16], 27: [12, 14], 29: [3, 4], 39: [3, 4] };
 // ba07bc991644, every chapter, verse number and text, 11/12/2026): its own
 // chapter counts exactly, and the verse count of each book, so that a swap or
 // a cut between two books shows even where no anchor verse looks.
+// To change any of these counts (new source revision, new edition), first
+// compare the new Crampon book by book with the source revision chosen
+// (chapters, verse numbers and texts), then update the values from that
+// comparison. Never adjust them only to make this test pass.
 var CRA_EDITION_CHAPTERS = { 17: 16, 27: 14, 29: 4, 39: 3 };
 var CRA_VERSES = [
   1533, 1213, 859, 1290, 959, 658, 619, 85, 811, 695, 817, 719, 943, 822, 280, 406, 275, 1079, 2529, 915,
@@ -212,14 +218,59 @@ function snapshot(dir) {
 }
 var BIBLES_BEFORE = snapshot(BIBLES);
 
+// The converter is loaded and run from a temporary tree, never from the
+// repository: a copy of it with its book tables (data/books), a raw source
+// where it reads by default (tools/raw) and a witness file where it writes by
+// default (data/bibles). A converter that converts when loaded can then only
+// overwrite the witness, and the test says so; the repository's Bibles are
+// out of its reach. Removed when the process exits.
+var TREE = fs.mkdtempSync(path.join(os.tmpdir(), "verseobs-convert-"));
+process.on("exit", function () {
+  fs.rmSync(TREE, { recursive: true, force: true });
+});
+var TREE_CONVERTER = path.join(TREE, "tools", "convert_scrollmapper.js");
+var TREE_DEFAULT_OUT = path.join(TREE, "data", "bibles");
+var WITNESS = "witness: nothing may be written here\n";
+fs.mkdirSync(path.join(TREE, "tools", "raw"), { recursive: true });
+fs.mkdirSync(TREE_DEFAULT_OUT, { recursive: true });
+fs.cpSync(path.join(ROOT, "data", "books"), path.join(TREE, "data", "books"), { recursive: true });
+fs.copyFileSync(CONVERTER, TREE_CONVERTER);
+fs.writeFileSync(path.join(TREE, "tools", "raw", "FreCrampon.json"), JSON.stringify(crampon(CRAMPON_ORDER)));
+fs.writeFileSync(path.join(TREE_DEFAULT_OUT, "cra.json"), WITNESS);
+function witnessUntouched() {
+  return fs.readdirSync(TREE_DEFAULT_OUT).join(",") === "cra.json" && fs.readFileSync(path.join(TREE_DEFAULT_OUT, "cra.json"), "utf8") === WITNESS;
+}
+
 var converter = null;
 try {
-  converter = require(CONVERTER);
+  converter = require(TREE_CONVERTER);
 } catch (e) {
   console.log("  (require failed: " + e.message + ")");
 }
 eq("the converter exports convertScrollmapper", converter && typeof converter.convertScrollmapper, "function");
 eq("…and main, run only from the command line (require converts nothing)", typeof (converter && converter.main), "function");
+eq("…loading it wrote nothing: the witness at its default output is untouched", witnessUntouched(), true);
+
+// The 66 ids in order, then the text of each: an incomplete output
+// (books: []) fails as surely as a book under the wrong id.
+var IDS_1_TO_66 = SOURCE_66.map(function (_, i) {
+  return i + 1;
+}).join(",");
+function idList(books) {
+  return books.map(function (b) {
+    return b.id;
+  }).join(",");
+}
+function idsNotHoldingTheirBook(books) {
+  return SOURCE_66.map(function (name, i) {
+    var b = books.filter(function (x) {
+      return x.id === i + 1;
+    })[0];
+    return b && verseText(b, 1, 1) === name + " 1:1" ? null : i + 1;
+  }).filter(function (id) {
+    return id !== null;
+  }).join(",");
+}
 
 if (converter && typeof converter.convertScrollmapper === "function") {
   var result = null;
@@ -233,11 +284,8 @@ if (converter && typeof converter.convertScrollmapper === "function") {
   out.forEach(function (b) {
     byId[b.id] = b;
   });
-  eq("73 source books → 66 books, ids 1 to 66", out.map(function (b) {
-    return b.id;
-  }).join(","), SOURCE_66.map(function (_, i) {
-    return i + 1;
-  }).join(","));
+  eq("73 source books → 66 books, ids 1 to 66", idList(out), IDS_1_TO_66);
+  eq("…and each of the 66 ids holds its own source book", idsNotHoldingTheirBook(out), "");
   [
     [17, "Esther", "Esther 1:1"],
     [18, "Job", "Job 1:1"],
@@ -264,15 +312,12 @@ if (converter && typeof converter.convertScrollmapper === "function") {
   } catch (e) {
     console.log("  (conversion threw: " + e.message + ")");
   }
-  var misplaced = ((reversed && reversed.bible && reversed.bible.books) || []).filter(function (b) {
-    return verseText(b, 1, 1) !== SOURCE_66[b.id - 1] + " 1:1";
-  });
-  eq("73 books in another order: each of the 66 ids holds its own book", reversed ? misplaced.map(function (b) {
-    return b.id;
-  }).join(",") : "conversion failed", "");
+  var reversedBooks = (reversed && reversed.bible && reversed.bible.books) || [];
+  eq("73 books in another order: 66 books, ids 1 to 66", reversed ? idList(reversedBooks) : "conversion failed", IDS_1_TO_66);
+  eq("73 books in another order: each of the 66 ids holds its own book", reversed ? idsNotHoldingTheirBook(reversedBooks) : "conversion failed", "");
 
   var en = converter.convertScrollmapper(crampon(SOURCE_66), { rawFile: "KJV.json", id: "kjv", name: "King James Version", abbr: "KJV", lang: "en" });
-  eq("an English source takes the English model names", en.bible.books[65].name, "Revelation");
+  eq("an English source takes the English model names", (en.bible.books[65] || {}).name, "Revelation");
   eq("…and sets nothing aside", JSON.stringify(en.excluded), "[]");
 
   function throws(label, names, pattern) {
@@ -299,13 +344,14 @@ if (converter && typeof converter.convertScrollmapper === "function") {
 // ===================================================================
 group("convert_scrollmapper on the command line");
 (function () {
-  var tmp = fs.mkdtempSync(path.join(os.tmpdir(), "verseobs-convert-"));
+  // In the temporary tree too: the copy is run, with --raw and --out of its own.
+  var tmp = fs.mkdtempSync(path.join(TREE, "cli-"));
   var raw = path.join(tmp, "raw"),
     outDir = path.join(tmp, "out");
   fs.mkdirSync(raw);
   fs.mkdirSync(outDir);
   function run(nodeArgs) {
-    return childProcess.spawnSync(process.execPath, (nodeArgs || []).concat([CONVERTER, "--raw", raw, "--out", outDir]), { encoding: "utf8" });
+    return childProcess.spawnSync(process.execPath, (nodeArgs || []).concat([TREE_CONVERTER, "--raw", raw, "--out", outDir]), { encoding: "utf8" });
   }
   function clean(dir) {
     fs.readdirSync(dir).forEach(function (f) {
@@ -366,6 +412,7 @@ group("convert_scrollmapper on the command line");
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 })();
+eq("the converter's default output still holds only the untouched witness", witnessUntouched(), true);
 eq("the converter tests left data/bibles untouched (every file, SHA-256)", snapshot(BIBLES) === BIBLES_BEFORE, true);
 
 // ===================================================================
