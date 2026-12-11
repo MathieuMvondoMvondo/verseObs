@@ -365,7 +365,7 @@ group("convert_scrollmapper on the command line");
     ok("…lists the books set aside", /Tobit/.test(good.stdout) && /Baruch/.test(good.stdout));
     var written = fs.existsSync(path.join(outDir, "cra.json")) ? JSON.parse(fs.readFileSync(path.join(outDir, "cra.json"), "utf8")) : null;
     eq("…writes cra.json with 66 books", written && written.books.length, 66);
-    eq("…into --out, with the source's text", written && written.books[65].chapters[0].verses[0].text, "Revelation of John 1:1");
+    eq("…into --out, with the source's text", written && written.books[65] && written.books[65].chapters[0].verses[0].text, "Revelation of John 1:1");
 
     fs.rmSync(path.join(outDir, "cra.json"), { force: true });
     fs.writeFileSync(path.join(raw, "FreCrampon.json"), JSON.stringify(crampon(SOURCE_66.concat(["Book of Enoch"]))));
